@@ -3,7 +3,11 @@ name: Build Ableton Extension (.ablx)
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-ablx:
@@ -37,10 +41,12 @@ jobs:
       - name: Bundle extension with esbuild
         run: npm run build
 
-      - name: Get extension name from manifest.json
+      - name: Get extension name and version from manifest.json
         run: |
           EXT_NAME=$(node -e "const m = JSON.parse(require('fs').readFileSync('manifest.json','utf8')); console.log((m.name || 'extension').replace(/[^a-zA-Z0-9._-]+/g, '_'));")
+          EXT_VERSION=$(node -e "const m = JSON.parse(require('fs').readFileSync('manifest.json','utf8')); console.log((m.version || '1.0.0').replace(/^v/, ''));")
           echo "EXT_NAME=$EXT_NAME" >> "$GITHUB_ENV"
+          echo "EXT_VERSION=$EXT_VERSION" >> "$GITHUB_ENV"
 
       - name: Package .ablx file
         run: node ./node_modules/@ableton-extensions/cli/dist/cli.mjs package -o "${{ env.EXT_NAME }}.ablx" .
@@ -50,3 +56,23 @@ jobs:
         with:
           name: ${{ env.EXT_NAME }}-ablx
           path: ${{ env.EXT_NAME }}.ablx
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${{ github.ref_name }}"
+          else
+            RELEASE_TAG="v${{ env.EXT_VERSION }}"
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${{ env.EXT_NAME }}.ablx" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${{ env.EXT_NAME }}.ablx" \
+              --title "${{ env.EXT_NAME }} ${RELEASE_TAG}" \
+              --target "${{ github.sha }}" \
+              --generate-notes
+          fi
