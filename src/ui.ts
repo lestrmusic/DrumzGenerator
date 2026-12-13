@@ -1,15 +1,17 @@
 import type { ExtensionContext } from "@ableton-extensions/sdk";
-import { normalizeRoleValue, normalizeStyleValue } from "./state";
+import { mapRoleToGenre, normalizeRoleValue, normalizeStyleValue, normalizeSwingValue } from "./state";
 import {
-  ALL_ROLES,
-  ALL_STYLES,
+  DEFAULT_STYLE_SWING,
   ERROR_DIALOG_HEIGHT,
   ERROR_DIALOG_WIDTH,
+  GENRE_DEFINITIONS,
+  getGenreForStyle,
   ROLE_DONT_USE,
   type DialogConfig,
   type RememberedUiState,
   type SourceTrackInfo,
   type StyleName,
+  type SwingAmount,
   type TrackRoleAssignment,
 } from "./types";
 
@@ -38,22 +40,33 @@ export function buildDialogUrl(
   const hasSources = sources.length > 0;
   const anyClearable = sources.some((s) => s.hasGeneratedContent);
   const initialStyle: StyleName = savedState?.style ?? "STANDARD";
-  const initialScToHat: boolean = savedState ? savedState.scToHat : true;
-  const initialScToHatAdd: boolean = savedState ? savedState.scToHatAdd : false;
-  const initialScFromKick: boolean = savedState ? savedState.scFromKick : true;
-  const initialScFromSnare: boolean = savedState ? savedState.scFromSnare : true;
+  const activeGenre = getGenreForStyle(initialStyle);
+  const initialSwing: SwingAmount = savedState?.swing ?? DEFAULT_STYLE_SWING[initialStyle];
+  const initialScToHat: boolean = savedState ? savedState.scToHat : activeGenre.sidechain.defaultTo[0];
+  const initialScToHatAdd: boolean = savedState ? savedState.scToHatAdd : activeGenre.sidechain.defaultTo[1];
+  const initialScToThird: boolean = savedState ? savedState.scToThird : activeGenre.sidechain.defaultTo[2];
+  const initialScFromKick: boolean = savedState ? savedState.scFromKick : activeGenre.sidechain.defaultFromKick;
+  const initialScFromSnare: boolean = savedState ? savedState.scFromSnare : activeGenre.sidechain.defaultFromSnare;
 
-  const styleButtonsHtml = ALL_STYLES.map(
-    (style) =>
-      `<button type="button" class="pill-btn" data-style="${escapeHtml(style)}">${escapeHtml(style)}</button>`,
+  const genreTabsHtml = GENRE_DEFINITIONS.map(
+    (genre) =>
+      `<button type="button" class="genre-tab${genre.id === activeGenre.id ? " active" : ""}" data-genre="${escapeHtml(genre.id)}">${escapeHtml(genre.label)}</button>`,
   ).join("");
 
+  const styleButtonsHtml = activeGenre.styles
+    .map(
+      (style) =>
+        `<button type="button" class="pill-btn" data-style="${escapeHtml(style)}">${escapeHtml(style)}</button>`,
+    )
+    .join("");
+
   const roleOptionsHtml = (selected: TrackRoleAssignment): string => {
-    const allChoices: TrackRoleAssignment[] = [...ALL_ROLES, ROLE_DONT_USE];
+    const mappedSelected = mapRoleToGenre(selected, activeGenre.id);
+    const allChoices: TrackRoleAssignment[] = [...activeGenre.roles, ROLE_DONT_USE];
     return allChoices
       .map(
         (role) =>
-          `<option value="${escapeHtml(role)}"${role === selected ? " selected" : ""}>${escapeHtml(role)}</option>`,
+          `<option value="${escapeHtml(role)}"${role === mappedSelected ? " selected" : ""}>${escapeHtml(role)}</option>`,
       )
       .join("");
   };
@@ -82,7 +95,7 @@ export function buildDialogUrl(
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>D&amp;B Pattern Generator</title>
+<title>Drumz Generator</title>
 <style>
   * {
     box-sizing: border-box;
@@ -151,10 +164,46 @@ export function buildDialogUrl(
     letter-spacing: 0.25px;
   }
 
+  .genre-tabs {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 7px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #44505a;
+  }
+
+  .genre-tab {
+    height: 22px;
+    padding: 0 11px;
+    border-radius: 4px;
+    border: 1px solid #59656e;
+    background: #232b31;
+    color: #9bb0be;
+    font-size: 10.6px;
+    font-weight: 600;
+    letter-spacing: 0.35px;
+    cursor: pointer;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  .genre-tab:hover {
+    background: #2f3942;
+    color: #dce4ea;
+  }
+
+  .genre-tab.active {
+    background: #2f4450;
+    border-color: #59b4d9;
+    color: #ffffff;
+  }
+
   .style-grid {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
     gap: 5px;
+    min-height: 59px;
+    align-content: start;
   }
 
   .pill-btn {
@@ -189,8 +238,8 @@ export function buildDialogUrl(
     flex: 1;
     display: flex;
     flex-direction: column;
-    min-height: 150px;
-    max-height: 235px;
+    min-height: 345px;
+    max-height: 405px;
   }
 
   .tracks-list {
@@ -296,8 +345,34 @@ export function buildDialogUrl(
     padding: 16px 8px;
   }
 
+  .swing-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .swing-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #9bb0be;
+    letter-spacing: 0.3px;
+    padding-left: 4px;
+  }
+
+  .swing-pills {
+    display: grid;
+    grid-template-columns: repeat(3, 84px);
+    gap: 6px;
+  }
+
+  .swing-pills .pill-btn {
+    height: 24px;
+    font-size: 10.6px;
+  }
+
   .sc-subtitle {
-    margin: 1px 0 8px 0;
+    margin: 1px 0 7px 0;
     padding: 3px 6px;
     border: 1px solid #59656e;
     border-radius: 3px;
@@ -312,14 +387,14 @@ export function buildDialogUrl(
 
   .sc-grid {
     display: grid;
-    grid-template-columns: 1fr 1.25fr;
-    gap: 12px;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 10px;
     align-items: start;
   }
 
   .sc-col + .sc-col {
     border-left: 1px solid #44505a;
-    padding-left: 12px;
+    padding-left: 10px;
   }
 
   .sub-label {
@@ -334,14 +409,14 @@ export function buildDialogUrl(
   .check-inline {
     display: flex;
     align-items: center;
-    gap: 10px;
-    flex-wrap: nowrap;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .check-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     padding: 2.5px 4px;
     border-radius: 4px;
     cursor: pointer;
@@ -386,7 +461,7 @@ export function buildDialogUrl(
   }
 
   .check-label {
-    font-size: 11.8px;
+    font-size: 11.4px;
     color: #e6edf2;
     font-weight: 500;
     white-space: nowrap;
@@ -455,12 +530,15 @@ export function buildDialogUrl(
 <body>
   <div class="app">
     <div class="topbar">
-      <div class="topbar-title">D&amp;B Pattern Generator</div>
+      <div class="topbar-title">Drumz Generator</div>
     </div>
 
     <div class="content">
       <fieldset class="group">
-        <legend>Style</legend>
+        <legend>STYLE</legend>
+        <div class="genre-tabs" id="genreTabs">
+          ${genreTabsHtml}
+        </div>
         <div class="style-grid" id="styleRow">
           ${styleButtonsHtml}
         </div>
@@ -474,8 +552,20 @@ export function buildDialogUrl(
       </fieldset>
 
       <fieldset class="group">
+        <legend>SWING</legend>
+        <div class="swing-row">
+          <div class="swing-label">16th Notes</div>
+          <div class="swing-pills" id="swingRow">
+            <button type="button" class="pill-btn" data-swing="off">Off</button>
+            <button type="button" class="pill-btn" data-swing="light">Light</button>
+            <button type="button" class="pill-btn" data-swing="heavy">Heavy</button>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="group">
         <legend>SIDECHAIN</legend>
-        <div class="sc-subtitle">USING CLIP GAIN FOR DUCKING</div>
+        <div class="sc-subtitle">DUCKING CONSOLIDATED THROUGH AUDIO</div>
         <div class="sc-grid">
           <div class="sc-col">
             <div class="sub-label">To:</div>
@@ -484,13 +574,19 @@ export function buildDialogUrl(
                 <div class="checkbox">
                   <svg viewBox="0 0 14 14"><polyline points="2.5 7.5 5.8 10.5 11.5 3.5"></polyline></svg>
                 </div>
-                <span class="check-label">Hat</span>
+                <span class="check-label" id="scToHatLabel">${escapeHtml(activeGenre.sidechain.targets[0])}</span>
               </div>
-              <div class="check-row" id="scToHatAddCheck" role="checkbox" aria-checked="false" tabindex="0">
+              <div class="check-row" id="scToHatAddCheck" role="checkbox" aria-checked="true" tabindex="0">
                 <div class="checkbox">
                   <svg viewBox="0 0 14 14"><polyline points="2.5 7.5 5.8 10.5 11.5 3.5"></polyline></svg>
                 </div>
-                <span class="check-label">Hat Add</span>
+                <span class="check-label" id="scToHatAddLabel">${escapeHtml(activeGenre.sidechain.targets[1])}</span>
+              </div>
+              <div class="check-row" id="scToThirdCheck" role="checkbox" aria-checked="false" tabindex="0">
+                <div class="checkbox">
+                  <svg viewBox="0 0 14 14"><polyline points="2.5 7.5 5.8 10.5 11.5 3.5"></polyline></svg>
+                </div>
+                <span class="check-label" id="scToThirdLabel">${escapeHtml(activeGenre.sidechain.targets[2])}</span>
               </div>
             </div>
           </div>
@@ -546,36 +642,148 @@ export function buildDialogUrl(
       var anyClearable = ${anyClearable ? "true" : "false"};
       var submitted = false;
       var DONT_USE_VALUE = ${safeJsonForScript(ROLE_DONT_USE)};
+      var GENRES = ${safeJsonForScript(GENRE_DEFINITIONS)};
+      var DEFAULT_SWING_BY_STYLE = ${safeJsonForScript(DEFAULT_STYLE_SWING)};
 
       var state = {
+        genreId: ${safeJsonForScript(activeGenre.id)},
         style: ${safeJsonForScript(initialStyle)},
+        swing: ${safeJsonForScript(initialSwing)},
         scToHat: ${initialScToHat ? "true" : "false"},
         scToHatAdd: ${initialScToHatAdd ? "true" : "false"},
+        scToThird: ${initialScToThird ? "true" : "false"},
         scFromKick: ${initialScFromKick ? "true" : "false"},
         scFromSnare: ${initialScFromSnare ? "true" : "false"}
       };
 
-      var styleBtns = Array.prototype.slice.call(document.querySelectorAll("#styleRow .pill-btn"));
+      var genreTabBtns = Array.prototype.slice.call(document.querySelectorAll("#genreTabs .genre-tab"));
+      var styleRowEl = document.getElementById("styleRow");
+      var styleBtns = Array.prototype.slice.call(styleRowEl.querySelectorAll(".pill-btn"));
+      var swingBtns = Array.prototype.slice.call(document.querySelectorAll("#swingRow .pill-btn"));
       var roleSelects = Array.prototype.slice.call(document.querySelectorAll(".role-select"));
 
       var scToHatEl = document.getElementById("scToHatCheck");
       var scToHatAddEl = document.getElementById("scToHatAddCheck");
+      var scToThirdEl = document.getElementById("scToThirdCheck");
+      var scToHatLabelEl = document.getElementById("scToHatLabel");
+      var scToHatAddLabelEl = document.getElementById("scToHatAddLabel");
+      var scToThirdLabelEl = document.getElementById("scToThirdLabel");
       var scFromKickEl = document.getElementById("scFromKickCheck");
       var scFromSnareEl = document.getElementById("scFromSnareCheck");
       var generateBtn = document.getElementById("generateBtn");
+
+      function getGenreById(genreId) {
+        return GENRES.find(function (g) { return g.id === genreId; }) || GENRES[0];
+      }
+
+      function mapRoleForGenre(role, genreId) {
+        if (role === DONT_USE_VALUE) return DONT_USE_VALUE;
+        if (role === "Snare Layer" || role === "Clap" || role === "Rim / Clap") {
+          return genreId === "HOUSE" ? "Clap" : genreId === "OTHER" ? "Rim / Clap" : "Snare Layer";
+        }
+        if (role === "Snare Ghost" || role === "Snare Shuffle") {
+          return genreId === "HOUSE" ? "Snare Shuffle" : "Snare Ghost";
+        }
+        if (role === "Hat" || role === "Hat Closed") {
+          return genreId === "DNB" ? "Hat" : "Hat Closed";
+        }
+        if (role === "Hat Add" || role === "Hat Open") {
+          return genreId === "DNB" ? "Hat Add" : "Hat Open";
+        }
+        if (role === "Ride" || role === "Percussion") {
+          return genreId === "DNB" ? "Ride" : "Percussion";
+        }
+        if (role === "Tom Main" && genreId === "DNB") {
+          return "Tom Low";
+        }
+        return role;
+      }
 
       function setCheckUi(el, checked) {
         el.classList.toggle("checked", Boolean(checked));
         el.setAttribute("aria-checked", checked ? "true" : "false");
       }
 
+      function updateRoleSelectsForGenre(genre) {
+        var choices = genre.roles.concat([DONT_USE_VALUE]);
+        roleSelects.forEach(function (sel) {
+          var current = mapRoleForGenre(sel.value, genre.id);
+          if (choices.indexOf(current) === -1) {
+            current = DONT_USE_VALUE;
+          }
+          sel.innerHTML = "";
+          choices.forEach(function (role) {
+            var opt = document.createElement("option");
+            opt.value = role;
+            opt.textContent = role;
+            if (role === current) opt.selected = true;
+            sel.appendChild(opt);
+          });
+        });
+      }
+
+      function switchGenre(genreId) {
+        var genre = getGenreById(genreId);
+        if (!genre) return;
+        var changedGenre = state.genreId !== genre.id;
+        state.genreId = genre.id;
+
+        if (genre.styles.indexOf(state.style) === -1 && genre.styles.length > 0) {
+          state.style = genre.styles[0];
+        }
+
+        if (changedGenre) {
+          state.swing = DEFAULT_SWING_BY_STYLE[state.style] || "off";
+          state.scToHat = Boolean(genre.sidechain.defaultTo[0]);
+          state.scToHatAdd = Boolean(genre.sidechain.defaultTo[1]);
+          state.scToThird = Boolean(genre.sidechain.defaultTo[2]);
+          state.scFromKick = Boolean(genre.sidechain.defaultFromKick);
+          state.scFromSnare = Boolean(genre.sidechain.defaultFromSnare);
+          updateRoleSelectsForGenre(genre);
+        }
+
+        styleRowEl.innerHTML = "";
+        styleBtns = genre.styles.map(function (st) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "pill-btn";
+          btn.setAttribute("data-style", st);
+          btn.textContent = st;
+          btn.addEventListener("click", function () {
+            state.style = st;
+            state.swing = DEFAULT_SWING_BY_STYLE[st] || "off";
+            syncUi();
+          });
+          styleRowEl.appendChild(btn);
+          return btn;
+        });
+      }
+
       function syncUi() {
+        var genre = getGenreById(state.genreId);
+
+        genreTabBtns.forEach(function (tab) {
+          tab.classList.toggle("active", tab.getAttribute("data-genre") === state.genreId);
+        });
         styleBtns.forEach(function (btn) {
           btn.classList.toggle("active", btn.getAttribute("data-style") === state.style);
         });
+        swingBtns.forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-swing") === state.swing);
+        });
+
+        scToHatLabelEl.textContent = genre.sidechain.targets[0];
+        scToHatAddLabelEl.textContent = genre.sidechain.targets[1];
+        scToThirdLabelEl.textContent = genre.sidechain.targets[2];
+
+        scFromSnareEl.style.display = genre.sidechain.allowFromSnare ? "flex" : "none";
+        if (!genre.sidechain.allowFromSnare) {
+          state.scFromSnare = false;
+        }
 
         setCheckUi(scToHatEl, state.scToHat);
         setCheckUi(scToHatAddEl, state.scToHatAdd);
+        setCheckUi(scToThirdEl, state.scToThird);
         setCheckUi(scFromKickEl, state.scFromKick);
         setCheckUi(scFromSnareEl, state.scFromSnare);
 
@@ -605,24 +813,43 @@ export function buildDialogUrl(
 
       function submitGenerate() {
         if (generateBtn.disabled || submitted) return;
+        var genre = getGenreById(state.genreId);
         var assignments = roleSelects.map(function (sel) {
           return sel.value;
         });
         sendResult(
           JSON.stringify({
             style: state.style,
+            swing: state.swing,
             scToHat: state.scToHat,
             scToHatAdd: state.scToHatAdd,
+            scToThird: state.scToThird,
             scFromKick: state.scFromKick,
-            scFromSnare: state.scFromSnare,
+            scFromSnare: genre.sidechain.allowFromSnare ? state.scFromSnare : false,
             assignments: assignments
           })
         );
       }
 
+      genreTabBtns.forEach(function (tab) {
+        tab.addEventListener("click", function () {
+          switchGenre(tab.getAttribute("data-genre"));
+          syncUi();
+        });
+      });
+
       styleBtns.forEach(function (btn) {
         btn.addEventListener("click", function () {
-          state.style = btn.getAttribute("data-style");
+          var st = btn.getAttribute("data-style");
+          state.style = st;
+          state.swing = DEFAULT_SWING_BY_STYLE[st] || "off";
+          syncUi();
+        });
+      });
+
+      swingBtns.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          state.swing = btn.getAttribute("data-swing");
           syncUi();
         });
       });
@@ -652,6 +879,11 @@ export function buildDialogUrl(
         function (v) { state.scToHatAdd = v; },
       );
       bindToggle(
+        scToThirdEl,
+        function () { return state.scToThird; },
+        function (v) { state.scToThird = v; },
+      );
+      bindToggle(
         scFromKickEl,
         function () { return state.scFromKick; },
         function (v) { state.scFromKick = v; },
@@ -676,6 +908,9 @@ export function buildDialogUrl(
           e.preventDefault();
           sendResult("cancel");
         } else if (e.key === "Enter") {
+          if (document.activeElement && document.activeElement.tagName === "SELECT") {
+            return;
+          }
           e.preventDefault();
           submitGenerate();
         }
@@ -695,7 +930,7 @@ function buildErrorDialogUrl(message: string): string {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>D&amp;B Pattern Generator — Error</title>
+<title>Drumz Generator — Error</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
   html, body {
@@ -730,7 +965,7 @@ function buildErrorDialogUrl(message: string): string {
 </head>
 <body>
   <div class="app">
-    <div class="topbar"><div class="topbar-title">D&amp;B Pattern Generator — Error</div></div>
+    <div class="topbar"><div class="topbar-title">Drumz Generator — Error</div></div>
     <div class="content">
       <div class="error-box">${escapeHtml(message)}</div>
       <div class="actions"><button type="button" class="btn" id="okBtn">OK</button></div>
@@ -784,6 +1019,8 @@ export function parseDialogConfig(raw: string, expectedTrackCount: number): Dial
     if (!parsed || typeof parsed !== "object") return null;
 
     const style = normalizeStyleValue(parsed.style);
+    const genre = getGenreForStyle(style);
+    const swing = normalizeSwingValue(parsed.swing, style);
     const rawAssignments = Array.isArray(parsed.assignments) ? parsed.assignments : [];
     const assignments: TrackRoleAssignment[] = [];
     for (let i = 0; i < expectedTrackCount; i++) {
@@ -792,10 +1029,12 @@ export function parseDialogConfig(raw: string, expectedTrackCount: number): Dial
 
     return {
       style,
+      swing,
       scToHat: Boolean(parsed.scToHat),
       scToHatAdd: Boolean(parsed.scToHatAdd),
+      scToThird: Boolean(parsed.scToThird),
       scFromKick: Boolean(parsed.scFromKick),
-      scFromSnare: Boolean(parsed.scFromSnare),
+      scFromSnare: genre.sidechain.allowFromSnare ? Boolean(parsed.scFromSnare) : false,
       assignments,
     };
   } catch {

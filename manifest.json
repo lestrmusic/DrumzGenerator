@@ -1,5 +1,5 @@
 {
-  "name": "dnbmaker",
+  "name": "DrumzGenerator",
   "author": "LESTR",
   "entry": "dist/extension.js",
   "version": "1.0.0",

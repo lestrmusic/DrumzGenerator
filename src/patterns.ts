@@ -1,17 +1,32 @@
+import { DNB_PATTERNS } from "./patterns/dnb";
+import { HOUSE_PATTERNS } from "./patterns/house";
+import type { BarFillSpec, StylePatternDef } from "./patterns/shared";
+import { OTHER_PATTERNS } from "./patterns/other";
 import {
+  ACCENT_WEAK_GAIN_DB,
+  BEATS_PER_BAR,
   EPS,
   FILL_BAR_INDEX,
+  getGenreForStyle,
   HAT_DUCK_KICK_DB,
   HAT_DUCK_SNARE_DB,
   LIGHT_FILL_BAR_INDEX,
   SNARE_GHOST_GAIN_DB,
+  SWING_OFFSETS,
   TOTAL_BARS,
   type DrumRole,
   type PatternEvent,
   type StyleName,
+  type SwingAmount,
 } from "./types";
 
 const GRID_TICKS_PER_BEAT = 64;
+
+const STYLE_PATTERNS: Record<StyleName, StylePatternDef> = {
+  ...DNB_PATTERNS,
+  ...HOUSE_PATTERNS,
+  ...OTHER_PATTERNS,
+};
 
 function toGridTick(beat: number): number {
   return Math.round(beat * GRID_TICKS_PER_BEAT);
@@ -30,128 +45,18 @@ function matchesTickSet(tickSet: Set<number>, beat: number): boolean {
   return tickSet.has(tick) || tickSet.has(tick - 1) || tickSet.has(tick + 1);
 }
 
-function isSnareRole(role: DrumRole): boolean {
-  return role === "Snare" || role === "Snare Layer";
+function isWeak16th(inBar: number): boolean {
+  return Math.abs((inBar % 0.5) - 0.25) < 1e-4;
 }
 
-function getBar16CutOffset(style: StyleName, role: DrumRole): number | null {
-  if (role === "Tom" || role === "Tom Add" || role === "Crash") {
-    return null;
+function getFillEventsForRole(fill: BarFillSpec, barIndex: number, role: DrumRole): number[] {
+  let offsets = fill.roles[role];
+  if ((!offsets || offsets.length === 0) && role === "Snare Layer") {
+    offsets = fill.roles.Snare;
   }
-
-  if (style === "HALFTIME") {
-    if (role === "Hat" || role === "Hat Add" || role === "Ride") {
-      return 2.0;
-    }
-    return 2.5;
-  }
-
-  if (style === "STANDARD" || style === "MINIMAL" || style === "FUNKY") {
-    return 1.75;
-  }
-
-  return 2.0;
-}
-
-function getLightBar8FillEvents(style: StyleName, role: "Tom" | "Tom Add"): number[] {
-  const barStart = LIGHT_FILL_BAR_INDEX * 4;
-  const out: number[] = [];
-
-  if (style === "STANDARD") {
-    if (role === "Tom Add") out.push(barStart + 2.25, barStart + 2.75);
-    else out.push(barStart + 3.5);
-  } else if (style === "STRAIGHT") {
-    if (role === "Tom Add") out.push(barStart + 2.0, barStart + 2.5);
-    else out.push(barStart + 3.5, barStart + 3.75);
-  } else if (style === "ROLLING") {
-    if (role === "Tom Add") out.push(barStart + 2.5, barStart + 3.5);
-    else out.push(barStart + 3.75);
-  } else if (style === "MINIMAL") {
-    if (role === "Tom Add") out.push(barStart + 2.75);
-    else out.push(barStart + 3.5);
-  } else if (style === "STEPPER") {
-    if (role === "Tom Add") out.push(barStart + 2.75);
-    else out.push(barStart + 3.25, barStart + 3.75);
-  } else if (style === "NEURO") {
-    if (role === "Tom Add") out.push(barStart + 2.25, barStart + 3.25);
-    else out.push(barStart + 3.5, barStart + 3.75);
-  } else if (style === "TECHSTEP") {
-    if (role === "Tom Add") out.push(barStart + 2.25, barStart + 3.25);
-    else out.push(barStart + 2.75, barStart + 3.75);
-  } else if (style === "JUNGLE") {
-    if (role === "Tom Add") out.push(barStart + 2.0, barStart + 2.75);
-    else out.push(barStart + 3.25);
-  } else if (style === "FUNKY") {
-    if (role === "Tom Add") out.push(barStart + 2.5);
-    else out.push(barStart + 2.75, barStart + 3.5);
-  } else if (style === "HALFTIME") {
-    if (role === "Tom Add") out.push(barStart + 2.5, barStart + 3.0);
-    else out.push(barStart + 3.5);
-  }
-
-  return out;
-}
-
-function getBar16FillEvents(
-  style: StyleName,
-  role: "Tom" | "Tom Add" | "Snare Ghost",
-): number[] {
-  const barStart = FILL_BAR_INDEX * 4;
-  const out: number[] = [];
-
-  if (style === "STANDARD") {
-    // Upgraded Standard Bounce Fill
-    if (role === "Tom Add") out.push(barStart + 1.75, barStart + 2.5, barStart + 3.25);
-    else if (role === "Snare Ghost") out.push(barStart + 2.25, barStart + 3.0);
-    else out.push(barStart + 2.0, barStart + 3.5, barStart + 3.75);
-  } else if (style === "STRAIGHT") {
-    // Upgraded Straight Drive Fill
-    if (role === "Tom Add") out.push(barStart + 2.0, barStart + 2.25, barStart + 2.75);
-    else if (role === "Snare Ghost") out.push(barStart + 2.5, barStart + 3.25);
-    else out.push(barStart + 3.0, barStart + 3.5, barStart + 3.75);
-  } else if (style === "ROLLING") {
-    // Upgraded Rolling Groove Fill
-    if (role === "Tom Add") out.push(barStart + 2.0, barStart + 2.25, barStart + 2.5);
-    else if (role === "Snare Ghost") out.push(barStart + 2.75, barStart + 3.25);
-    else out.push(barStart + 3.0, barStart + 3.5, barStart + 3.75);
-  } else if (style === "MINIMAL") {
-    // Linear Minimal + 1/16 Air-Gap at 4a (3.75)
-    if (role === "Tom Add") out.push(barStart + 1.75, barStart + 2.5, barStart + 3.5);
-    else if (role === "Snare Ghost") out.push(barStart + 3.0);
-    else out.push(barStart + 2.25, barStart + 3.25);
-  } else if (style === "STEPPER") {
-    // Stepper Stutter
-    if (role === "Tom Add") out.push(barStart + 2.0, barStart + 2.25, barStart + 3.5);
-    else if (role === "Snare Ghost") out.push(barStart + 2.5, barStart + 3.25);
-    else out.push(barStart + 2.75, barStart + 3.0, barStart + 3.75);
-  } else if (style === "NEURO") {
-    // Neuro Air-Drop (1/8 silence at 3..3e) + 16th Machine-Gun
-    if (role === "Snare Ghost") out.push(barStart + 2.5, barStart + 2.75);
-    else if (role === "Tom Add") out.push(barStart + 3.0, barStart + 3.25);
-    else out.push(barStart + 3.5, barStart + 3.75);
-  } else if (style === "TECHSTEP") {
-    // Tech Syncopated Roll
-    if (role === "Tom Add") out.push(barStart + 2.0, barStart + 2.5, barStart + 3.25);
-    else if (role === "Snare Ghost") out.push(barStart + 2.25, barStart + 2.75);
-    else out.push(barStart + 3.0, barStart + 3.75);
-  } else if (style === "JUNGLE") {
-    // Jungle Polyrhythmic Chop (3/16 grouping)
-    if (role === "Tom Add") out.push(barStart + 2.0, barStart + 2.75, barStart + 3.25);
-    else if (role === "Snare Ghost") out.push(barStart + 2.25, barStart + 3.0);
-    else out.push(barStart + 2.5, barStart + 3.5, barStart + 3.75);
-  } else if (style === "FUNKY") {
-    // Funky Breakbeat Turnaround
-    if (role === "Snare Ghost") out.push(barStart + 1.75, barStart + 2.5, barStart + 3.25);
-    else if (role === "Tom Add") out.push(barStart + 2.0, barStart + 2.25, barStart + 3.0);
-    else out.push(barStart + 2.75, barStart + 3.5, barStart + 3.75);
-  } else if (style === "HALFTIME") {
-    // Halftime Double-Time Launch
-    if (role === "Tom Add") out.push(barStart + 2.5, barStart + 2.75, barStart + 3.0);
-    else if (role === "Snare Ghost") out.push(barStart + 3.75);
-    else out.push(barStart + 3.25, barStart + 3.5);
-  }
-
-  return out;
+  if (!offsets || offsets.length === 0) return [];
+  const barStart = barIndex * BEATS_PER_BAR;
+  return offsets.map((off) => barStart + off);
 }
 
 export function buildRolePattern(
@@ -161,316 +66,161 @@ export function buildRolePattern(
   snareTimes: number[],
   scToHat: boolean,
   scToHatAdd: boolean,
+  scToThird: boolean,
   scFromKick: boolean,
   scFromSnare: boolean,
+  swing: SwingAmount = "off",
+  hatClosedTimes?: number[],
 ): PatternEvent[] {
+  const def = STYLE_PATTERNS[style];
+  const genre = getGenreForStyle(style);
   const halfBars = TOTAL_BARS / 2;
   const times: number[] = [];
 
-  if (role === "Kick") {
-    for (let b = 0; b < TOTAL_BARS; b++) {
-      const barStart = b * 4;
-      const m = b % 4;
+  if (role === "Crash") {
+    const offset = def.crashOffset ?? 0.0;
+    times.push(offset, halfBars * BEATS_PER_BAR + offset);
+  } else {
+    const startBar = role === "Ride" || role === "Percussion" ? (def.rideStartBar ?? halfBars) : 0;
+    const slotFn =
+      role === "Kick"
+        ? def.kick
+        : role === "Snare"
+          ? def.snare
+          : role === "Snare Layer" || role === "Clap" || role === "Rim / Clap"
+            ? (def.layer ?? def.snare)
+            : role === "Snare Ghost" || role === "Snare Shuffle"
+              ? def.ghost
+              : role === "Hat" || role === "Hat Closed"
+                ? def.hat
+                : role === "Hat Add" || role === "Hat Open"
+                  ? def.hatAdd
+                  : role === "Ride" || role === "Percussion"
+                    ? def.ride
+                    : null;
 
-      if (style === "STANDARD") {
-        times.push(barStart + 0.0, barStart + 2.5);
-        if (b % 8 === 7) times.push(barStart + 3.5);
-      } else if (style === "STRAIGHT") {
-        times.push(barStart + 0.0);
-        if (b === halfBars - 1) times.push(barStart + 3.5);
-      } else if (style === "ROLLING") {
-        if (m === 0) times.push(barStart + 0.0, barStart + 0.5, barStart + 2.5);
-        else if (m === 1) times.push(barStart + 0.0);
-        else times.push(barStart + 0.0, barStart + 2.5);
-      } else if (style === "MINIMAL") {
-        if (m === 0 || m === 2) times.push(barStart + 0.0, barStart + 2.5);
-        else if (m === 1) times.push(barStart + 0.0);
-        else times.push(barStart + 0.0, barStart + 1.5, barStart + 3.5);
-      } else if (style === "STEPPER") {
-        if (m === 0 || m === 2) {
-          times.push(barStart + 0.0, barStart + 1.75, barStart + 2.5);
-        } else {
-          times.push(barStart + 0.0, barStart + 2.5);
-          if (m === 3) times.push(barStart + 3.5);
+    if (slotFn) {
+      for (let b = startBar; b < TOTAL_BARS; b++) {
+        const barStart = b * BEATS_PER_BAR;
+        const m = b % 4;
+        for (const off of slotFn(b, m)) {
+          times.push(barStart + off);
         }
-      } else if (style === "NEURO") {
-        if (m === 0 || m === 2) times.push(barStart + 0.0, barStart + 2.5);
-        else if (m === 1) times.push(barStart + 0.0, barStart + 3.5);
-        else times.push(barStart + 0.0, barStart + 0.75, barStart + 2.5);
-      } else if (style === "TECHSTEP") {
-        if (m === 0 || m === 2) times.push(barStart + 0.0, barStart + 2.5);
-        else if (m === 1) times.push(barStart + 0.0, barStart + 1.5, barStart + 3.25);
-        else times.push(barStart + 0.0, barStart + 2.25, barStart + 3.5);
-      } else if (style === "JUNGLE") {
-        if (m === 0 || m === 1) {
-          times.push(barStart + 0.0, barStart + 0.5, barStart + 2.5, barStart + 2.75);
-        } else if (m === 2) {
-          times.push(barStart + 0.0, barStart + 0.5, barStart + 2.5);
-        } else {
-          times.push(barStart + 0.5, barStart + 0.75, barStart + 2.5);
-        }
-      } else if (style === "FUNKY") {
-        if (m === 0 || m === 2) times.push(barStart + 0.0, barStart + 2.5, barStart + 3.5);
-        else if (m === 1) times.push(barStart + 0.0, barStart + 0.5, barStart + 2.5);
-        else times.push(barStart + 0.0, barStart + 1.5, barStart + 2.5);
-      } else if (style === "HALFTIME") {
-        if (b % 2 === 0) times.push(barStart + 0.0, barStart + 1.5, barStart + 3.25);
-        else times.push(barStart + 0.0, barStart + 2.75, barStart + 3.5);
-      }
-    }
-  } else if (isSnareRole(role)) {
-    for (let b = 0; b < TOTAL_BARS; b++) {
-      const barStart = b * 4;
-      const m = b % 4;
-
-      if (style === "NEURO") {
-        times.push(barStart + 1.0, barStart + 3.0);
-        if (m === 3) times.push(barStart + 3.5);
-      } else if (style === "JUNGLE") {
-        if (m === 0 || m === 1) times.push(barStart + 1.0, barStart + 3.0);
-        else times.push(barStart + 1.0, barStart + 3.5);
-      } else if (style === "HALFTIME") {
-        times.push(barStart + 2.0);
-      } else if (style === "MINIMAL") {
-        if (m === 3) times.push(barStart + 1.0);
-        else times.push(barStart + 1.0, barStart + 3.0);
-      } else {
-        times.push(barStart + 1.0, barStart + 3.0);
-      }
-    }
-  } else if (role === "Snare Ghost") {
-    for (let b = 0; b < TOTAL_BARS; b++) {
-      const barStart = b * 4;
-      const m = b % 4;
-
-      if (style === "STANDARD") {
-        if (m === 3) times.push(barStart + 2.25, barStart + 3.5, barStart + 3.75);
-      } else if (style === "ROLLING") {
-        if (m === 2) times.push(barStart + 0.75, barStart + 1.75, barStart + 2.25);
-      } else if (style === "MINIMAL") {
-        times.push(barStart + 1.75, barStart + 2.25);
-        if (m === 3) times.push(barStart + 3.25);
-      } else if (style === "STEPPER") {
-        if (m === 1 || m === 3) times.push(barStart + 3.75);
-      } else if (style === "NEURO") {
-        times.push(barStart + 1.75, barStart + 2.25, barStart + 3.75);
-        if (m === 1) times.push(barStart + 2.75);
-      } else if (style === "TECHSTEP") {
-        times.push(barStart + 0.75, barStart + 1.75, barStart + 2.25);
-        if (b % 2 === 0) times.push(barStart + 3.5);
-      } else if (style === "JUNGLE") {
-        times.push(barStart + 1.75, barStart + 2.25);
-        if (m === 0 || m === 1) times.push(barStart + 3.75);
-        else if (m === 3) times.push(barStart + 0.0);
-      } else if (style === "FUNKY") {
-        times.push(barStart + 1.75, barStart + 2.25, barStart + 3.25, barStart + 3.75);
-      } else if (style === "HALFTIME") {
-        times.push(barStart + 1.75, barStart + 3.75);
-        if (b % 2 === 1) times.push(barStart + 1.25);
-      }
-    }
-  } else if (role === "Hat") {
-    for (let b = 0; b < TOTAL_BARS; b++) {
-      const barStart = b * 4;
-
-      if (style === "STANDARD" || style === "ROLLING") {
-        times.push(barStart + 0.0, barStart + 1.0, barStart + 2.0, barStart + 3.0);
-      } else if (style === "STEPPER") {
-        times.push(barStart + 0.5, barStart + 1.5, barStart + 2.5, barStart + 3.5);
-      } else if (style === "MINIMAL") {
-        times.push(
-          barStart + 0.5,
-          barStart + 1.5,
-          barStart + 2.5,
-          barStart + 3.5,
-          barStart + 3.75,
-        );
-      } else if (
-        style === "NEURO" ||
-        style === "TECHSTEP" ||
-        style === "JUNGLE" ||
-        style === "FUNKY" ||
-        style === "HALFTIME"
-      ) {
-        times.push(
-          barStart + 0.0,
-          barStart + 0.5,
-          barStart + 1.0,
-          barStart + 1.5,
-          barStart + 2.0,
-          barStart + 2.5,
-          barStart + 3.0,
-          barStart + 3.5,
-        );
-      }
-    }
-  } else if (role === "Hat Add") {
-    for (let b = 0; b < TOTAL_BARS; b++) {
-      const barStart = b * 4;
-      const m = b % 4;
-
-      if (style === "STANDARD" || style === "ROLLING") {
-        times.push(
-          barStart + 0.0,
-          barStart + 0.5,
-          barStart + 1.0,
-          barStart + 1.5,
-          barStart + 2.0,
-          barStart + 2.5,
-          barStart + 3.0,
-          barStart + 3.5,
-        );
-      } else if (style === "STRAIGHT" || style === "MINIMAL") {
-        times.push(barStart + 0.0, barStart + 2.0);
-      } else if (style === "STEPPER") {
-        times.push(barStart + 0.0, barStart + 2.0);
-        if (m === 1 || m === 3) times.push(barStart + 3.5, barStart + 3.75);
-      } else if (style === "NEURO") {
-        times.push(barStart + 0.75, barStart + 1.25, barStart + 2.75, barStart + 3.25);
-      } else if (style === "TECHSTEP") {
-        times.push(barStart + 0.75, barStart + 2.75, barStart + 3.5);
-      } else if (style === "JUNGLE") {
-        times.push(
-          barStart + 0.5,
-          barStart + 1.5,
-          barStart + 2.5,
-          barStart + 3.5,
-          barStart + 3.75,
-        );
-      } else if (style === "FUNKY") {
-        times.push(barStart + 0.5, barStart + 2.5, barStart + 3.5);
-      } else if (style === "HALFTIME") {
-        times.push(
-          barStart + 1.25,
-          barStart + 1.75,
-          barStart + 3.25,
-          barStart + 3.5,
-          barStart + 3.75,
-        );
-      }
-    }
-  } else if (role === "Crash") {
-    const offset = style === "ROLLING" ? 2.0 : 0.0;
-    times.push(offset, halfBars * 4 + offset);
-  } else if (role === "Ride") {
-    for (let b = halfBars; b < TOTAL_BARS; b++) {
-      const barStart = b * 4;
-
-      if (style === "STANDARD" || style === "STRAIGHT" || style === "ROLLING") {
-        times.push(barStart + 0.0, barStart + 2.0);
-      } else if (style === "MINIMAL") {
-        times.push(barStart + 0.5, barStart + 2.5);
-      } else if (style === "STEPPER") {
-        times.push(barStart + 0.5, barStart + 1.5, barStart + 2.5, barStart + 3.5);
-      } else if (style === "NEURO" || style === "JUNGLE") {
-        times.push(
-          barStart + 0.0,
-          barStart + 0.5,
-          barStart + 1.0,
-          barStart + 1.5,
-          barStart + 2.0,
-          barStart + 2.5,
-          barStart + 3.0,
-          barStart + 3.5,
-        );
-      } else if (style === "TECHSTEP") {
-        times.push(barStart + 0.0, barStart + 1.5, barStart + 2.0, barStart + 3.5);
-      } else if (style === "FUNKY") {
-        times.push(
-          barStart + 0.0,
-          barStart + 0.5,
-          barStart + 1.5,
-          barStart + 2.0,
-          barStart + 2.5,
-          barStart + 3.5,
-        );
-      } else if (style === "HALFTIME") {
-        times.push(barStart + 0.0, barStart + 1.0, barStart + 2.0, barStart + 3.0);
       }
     }
   }
 
-  // Bar 16 groove cut-outs (Bar 8 groove is intentionally never cut)
-  const cutOffset = getBar16CutOffset(style, role);
-  let filteredTimes = times;
-  if (cutOffset !== null) {
-    filteredTimes = times.filter((t) => {
-      const barIdx = Math.floor(t / 4);
-      if (barIdx !== FILL_BAR_INDEX) return true;
-      return t - barIdx * 4 < cutOffset - EPS;
-    });
-  }
+  // Cut main groove on Bar 8 / Bar 16 when the fill specifies a Cut offset
+  const filteredTimes = times.filter((t) => {
+    const barIdx = Math.floor(t / BEATS_PER_BAR);
+    const inBar = t - barIdx * BEATS_PER_BAR;
+    if (barIdx === LIGHT_FILL_BAR_INDEX && def.bar8.cutOffset !== null && role !== "Crash") {
+      return inBar < def.bar8.cutOffset - EPS;
+    }
+    if (barIdx === FILL_BAR_INDEX && def.bar16.cutOffset !== null && role !== "Crash") {
+      return inBar < def.bar16.cutOffset - EPS;
+    }
+    return true;
+  });
 
-  // Light Bar 8 turnaround (Tom & Tom Add only)
-  if (role === "Tom" || role === "Tom Add") {
-    filteredTimes.push(...getLightBar8FillEvents(style, role));
-  }
+  // Append reworked multi-role Bar 8 and Bar 16 fills (including Crash fills)
+  filteredTimes.push(...getFillEventsForRole(def.bar8, LIGHT_FILL_BAR_INDEX, role));
+  filteredTimes.push(...getFillEventsForRole(def.bar16, FILL_BAR_INDEX, role));
 
-  // Signature Bar 16 fill (Tom, Tom Add, Snare Ghost)
-  if (role === "Tom" || role === "Tom Add" || role === "Snare Ghost") {
-    filteredTimes.push(...getBar16FillEvents(style, role));
-  }
-
-  const totalBeats = TOTAL_BARS * 4;
-  const uniqueTimes: number[] = [];
+  const totalBeats = TOTAL_BARS * BEATS_PER_BAR;
+  const uniqueGridTimes: number[] = [];
   filteredTimes.sort((a, b) => a - b);
   for (const t of filteredTimes) {
     if (
       t >= 0 &&
       t < totalBeats - EPS &&
-      (uniqueTimes.length === 0 || t - uniqueTimes[uniqueTimes.length - 1]! > EPS)
+      (uniqueGridTimes.length === 0 || t - uniqueGridTimes[uniqueGridTimes.length - 1]! > EPS)
     ) {
-      uniqueTimes.push(t);
+      uniqueGridTimes.push(t);
     }
   }
 
+  const [scTarget1, scTarget2, scTarget3] = genre.sidechain.targets;
   const isSidechainTarget =
-    (role === "Hat" && scToHat) || (role === "Hat Add" && scToHatAdd);
-  const kickTickSet = isSidechainTarget && scFromKick ? buildTickSet(kickTimes) : null;
-  const snareTickSet = isSidechainTarget && scFromSnare ? buildTickSet(snareTimes) : null;
+    (role === scTarget1 && scToHat) ||
+    (role === scTarget2 && scToHatAdd) ||
+    (role === scTarget3 && scToThird);
 
-  return uniqueTimes.map((startTime) => {
+  const effectiveScFromSnare = genre.sidechain.allowFromSnare && scFromSnare;
+  const swingOffset = SWING_OFFSETS[swing];
+  const roleSwingOffset = def.noSwingRoles?.includes(role) ? 0 : swingOffset;
+  const kickTickSet = isSidechainTarget && scFromKick ? buildTickSet(kickTimes) : null;
+  const snareTickSet = isSidechainTarget && effectiveScFromSnare ? buildTickSet(snareTimes) : null;
+
+  const isHatChokeTarget =
+    genre.id === "HOUSE" && role === "Hat Open" && hatClosedTimes && hatClosedTimes.length > 0;
+  let chokeIdx = 0;
+
+  return uniqueGridTimes.map((gridTime) => {
+    const barIdx = Math.floor(gridTime / BEATS_PER_BAR);
+    const inBar = gridTime - barIdx * BEATS_PER_BAR;
+    const weak16th = isWeak16th(inBar);
+    const startTime =
+      roleSwingOffset > 0 && weak16th && gridTime + roleSwingOffset < totalBeats - EPS
+        ? gridTime + roleSwingOffset
+        : gridTime;
+
     let gainDb = 0;
 
-    if (role === "Snare Ghost") {
+    if (role === "Snare Ghost" || role === "Snare Shuffle") {
       gainDb = SNARE_GHOST_GAIN_DB;
-    } else if (isSidechainTarget && (kickTickSet || snareTickSet)) {
+    } else if (
+      weak16th &&
+      (role === "Hat" ||
+        role === "Hat Add" ||
+        role === "Hat Closed" ||
+        role === "Percussion" ||
+        (barIdx === FILL_BAR_INDEX &&
+          (role === "Tom High" || role === "Tom Main" || role === "Tom Low")))
+    ) {
+      gainDb = ACCENT_WEAK_GAIN_DB;
+    }
+
+    if (isSidechainTarget && (kickTickSet || snareTickSet)) {
       const hitsKick = kickTickSet ? matchesTickSet(kickTickSet, startTime) : false;
       const hitsSnare = snareTickSet ? matchesTickSet(snareTickSet, startTime) : false;
 
       if (hitsKick && hitsSnare) {
-        gainDb = Math.min(HAT_DUCK_KICK_DB, HAT_DUCK_SNARE_DB);
+        gainDb = Math.min(gainDb, HAT_DUCK_KICK_DB, HAT_DUCK_SNARE_DB);
       } else if (hitsKick) {
-        gainDb = HAT_DUCK_KICK_DB;
+        gainDb = Math.min(gainDb, HAT_DUCK_KICK_DB);
       } else if (hitsSnare) {
-        gainDb = HAT_DUCK_SNARE_DB;
+        gainDb = Math.min(gainDb, HAT_DUCK_SNARE_DB);
       }
     }
 
     let forceCutAt: number | undefined;
-    const barIdx = Math.floor(startTime / 4);
-    const inBar = startTime - barIdx * 4;
 
-    if (barIdx === FILL_BAR_INDEX) {
-      if (
-        cutOffset !== null &&
-        (role === "Ride" ||
-          role === "Hat" ||
-          role === "Hat Add" ||
-          isSnareRole(role) ||
-          role === "Snare Ghost") &&
-        inBar < cutOffset - EPS
-      ) {
-        forceCutAt = barIdx * 4 + cutOffset;
+    if (barIdx === LIGHT_FILL_BAR_INDEX && def.bar8.cutOffset !== null && role !== "Crash") {
+      if (inBar < def.bar8.cutOffset - EPS) {
+        forceCutAt = barIdx * BEATS_PER_BAR + def.bar8.cutOffset;
       }
+    } else if (barIdx === FILL_BAR_INDEX) {
+      if (role !== "Crash" && def.bar16.cutOffset !== null && inBar < def.bar16.cutOffset - EPS) {
+        forceCutAt = barIdx * BEATS_PER_BAR + def.bar16.cutOffset;
+      }
+      if (def.bar16.vacuumCuts) {
+        for (const vCut of def.bar16.vacuumCuts) {
+          if (inBar < vCut - EPS) {
+            const cutBeat = barIdx * BEATS_PER_BAR + vCut;
+            forceCutAt = forceCutAt !== undefined ? Math.min(forceCutAt, cutBeat) : cutBeat;
+          }
+        }
+      }
+    }
 
-      // Crisp 1/16 air-gap vacuum at 4a (3.75) for MINIMAL fill
-      if (
-        style === "MINIMAL" &&
-        (role === "Tom" || role === "Tom Add" || role === "Snare Ghost") &&
-        inBar < 3.75 - EPS
-      ) {
-        forceCutAt = barIdx * 4 + 3.75;
+    if (isHatChokeTarget && hatClosedTimes) {
+      while (chokeIdx < hatClosedTimes.length && hatClosedTimes[chokeIdx]! <= startTime + EPS) {
+        chokeIdx++;
+      }
+      if (chokeIdx < hatClosedTimes.length) {
+        const chokeTime = hatClosedTimes[chokeIdx]!;
+        forceCutAt = forceCutAt !== undefined ? Math.min(forceCutAt, chokeTime) : chokeTime;
       }
     }
 

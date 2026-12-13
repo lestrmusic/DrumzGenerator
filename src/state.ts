@@ -3,18 +3,22 @@ import {
   ALL_STYLES,
   ASSIGNMENT_MEMORY_TTL_MS,
   BACKUP_CLIP_PREFIX,
+  DEFAULT_STYLE_SWING,
+  LEGACY_BACKUP_CLIP_PREFIX,
   MAX_REMEMBERED_KEYS,
   ROLE_DONT_USE,
   type DialogConfig,
   type DrumRole,
+  type GenreId,
   type RememberedAssignmentEntry,
   type RememberedUiState,
   type SourceTrackInfo,
   type StyleName,
+  type SwingAmount,
   type TrackRoleAssignment,
 } from "./types";
 
-// Pure RAM-only session state (5-minute TTL, zero disk writes)
+// Pure RAM-only session state (15-minute TTL, zero disk writes)
 let inMemoryState: RememberedUiState | null = null;
 
 export interface ExtraMemoryBinding {
@@ -34,15 +38,24 @@ function hasOwn(obj: object, key: string): boolean {
 
 export function stripBackupPrefix(name: string): string {
   let out = name.trim();
-  while (out.startsWith(BACKUP_CLIP_PREFIX)) {
-    out = out.slice(BACKUP_CLIP_PREFIX.length).trim();
+  while (out.startsWith(BACKUP_CLIP_PREFIX) || out.startsWith(LEGACY_BACKUP_CLIP_PREFIX)) {
+    const prefixLen = out.startsWith(BACKUP_CLIP_PREFIX)
+      ? BACKUP_CLIP_PREFIX.length
+      : LEGACY_BACKUP_CLIP_PREFIX.length;
+    out = out.slice(prefixLen).trim();
   }
   return out;
 }
 
 export function normalizeRoleValue(val: unknown): TrackRoleAssignment {
-  if (val === "Ignore" || val === ROLE_DONT_USE) {
+  if (val === "Ignore" || val === "DON'T USE" || val === ROLE_DONT_USE) {
     return ROLE_DONT_USE;
+  }
+  if (val === "Tom") {
+    return "Tom Low";
+  }
+  if (val === "Tom Add") {
+    return "Tom High";
   }
   if (typeof val === "string" && (ALL_ROLES as readonly string[]).includes(val)) {
     return val as DrumRole;
@@ -51,10 +64,43 @@ export function normalizeRoleValue(val: unknown): TrackRoleAssignment {
 }
 
 export function normalizeStyleValue(val: unknown): StyleName {
+  if (val === "UK140") return "140";
+  if (val === "SUBSTEP") return "STOMPER";
   if (typeof val === "string" && (ALL_STYLES as readonly string[]).includes(val)) {
     return val as StyleName;
   }
   return "STANDARD";
+}
+
+export function normalizeSwingValue(val: unknown, fallbackStyle?: StyleName): SwingAmount {
+  if (val === "off" || val === "light" || val === "heavy") {
+    return val;
+  }
+  return fallbackStyle ? DEFAULT_STYLE_SWING[fallbackStyle] : "off";
+}
+
+export function mapRoleToGenre(role: TrackRoleAssignment, genreId: GenreId): TrackRoleAssignment {
+  if (role === ROLE_DONT_USE) return ROLE_DONT_USE;
+
+  if (role === "Snare Layer" || role === "Clap" || role === "Rim / Clap") {
+    return genreId === "HOUSE" ? "Clap" : genreId === "OTHER" ? "Rim / Clap" : "Snare Layer";
+  }
+  if (role === "Snare Ghost" || role === "Snare Shuffle") {
+    return genreId === "HOUSE" ? "Snare Shuffle" : "Snare Ghost";
+  }
+  if (role === "Hat" || role === "Hat Closed") {
+    return genreId === "DNB" ? "Hat" : "Hat Closed";
+  }
+  if (role === "Hat Add" || role === "Hat Open") {
+    return genreId === "DNB" ? "Hat Add" : "Hat Open";
+  }
+  if (role === "Ride" || role === "Percussion") {
+    return genreId === "DNB" ? "Ride" : "Percussion";
+  }
+  if (role === "Tom Main" && genreId === "DNB") {
+    return "Tom Low";
+  }
+  return role;
 }
 
 function isGenericTrackName(trackName: string): boolean {
@@ -167,8 +213,10 @@ export function saveRememberedState(
   inMemoryState = {
     updatedAt: now,
     style: config.style,
+    swing: config.swing,
     scToHat: config.scToHat,
     scToHatAdd: config.scToHatAdd,
+    scToThird: config.scToThird,
     scFromKick: config.scFromKick,
     scFromSnare: config.scFromSnare,
     byKey: pruneRememberedKeys(byKey, now),
@@ -249,15 +297,22 @@ const RIDE_FALSE_POSITIVES = new Set([
 
 const GENERATED_ROLE_ORDER: DrumRole[] = [
   "Snare Layer",
+  "Rim / Clap",
+  "Clap",
   "Snare Ghost",
+  "Snare Shuffle",
+  "Hat Closed",
+  "Hat Open",
   "Hat Add",
-  "Tom Add",
+  "Tom High",
+  "Tom Main",
+  "Tom Low",
+  "Percussion",
   "Kick",
   "Snare",
   "Hat",
   "Ride",
   "Crash",
-  "Tom",
 ];
 
 function normalizeSearchTokens(text: string): { normalized: string; tokens: string[] } {
@@ -278,21 +333,32 @@ export function detectRoleFromText(
   clipName: string,
   fileBaseName: string,
   usedRoles: Set<DrumRole>,
+  genreId: GenreId = "DNB",
 ): TrackRoleAssignment {
-  const tryPick = (primary: DrumRole, secondary?: DrumRole): TrackRoleAssignment => {
+  const tryPick = (primaryRaw: DrumRole, secondaryRaw?: DrumRole): TrackRoleAssignment => {
+    const primary = mapRoleToGenre(primaryRaw, genreId) as DrumRole;
     if (!usedRoles.has(primary)) {
       usedRoles.add(primary);
       return primary;
     }
-    if (secondary && !usedRoles.has(secondary)) {
-      usedRoles.add(secondary);
-      return secondary;
+    if (secondaryRaw) {
+      const secondary = mapRoleToGenre(secondaryRaw, genreId) as DrumRole;
+      if (!usedRoles.has(secondary)) {
+        usedRoles.add(secondary);
+        return secondary;
+      }
     }
     return ROLE_DONT_USE;
   };
 
   // Instant match for tracks previously named by this extension (e.g., "Snare Layer-STANDARD")
   const trimmedTrackLower = trackName.trim().toLowerCase();
+  if (trimmedTrackLower === "tom add" || trimmedTrackLower.startsWith("tom add-")) {
+    return tryPick("Tom High");
+  }
+  if (trimmedTrackLower === "tom" || trimmedTrackLower.startsWith("tom-")) {
+    return tryPick("Tom Low");
+  }
   for (const role of GENERATED_ROLE_ORDER) {
     const roleLower = role.toLowerCase();
     if (trimmedTrackLower === roleLower || trimmedTrackLower.startsWith(`${roleLower}-`)) {
@@ -315,14 +381,18 @@ export function detectRoleFromText(
     hasPhrase("bass drum") ||
     tokens.some((t) => t.includes("kick") || t.endsWith("kik"));
 
+  const hasClapOrRimWord =
+    hasToken("clap", "claps", "clp", "rim", "rimshot") ||
+    tokens.some((t) => t.includes("clap") || t.includes("rimshot"));
+
   const hasSnareWord =
-    hasToken("snare", "snares", "snr", "sd", "clap", "claps") ||
-    tokens.some((t) => t.includes("snare") || t.includes("clap"));
+    hasToken("snare", "snares", "snr", "sd") ||
+    tokens.some((t) => t.includes("snare"));
 
   const hasGhostWord =
-    hasToken("ghost", "ghosts", "snareghost", "ghostsnare", "ghostsnr") ||
-    hasPhrase("snare ghost", "ghost snare", "ghost hit") ||
-    tokens.some((t) => t.includes("ghost"));
+    hasToken("ghost", "ghosts", "shuffle", "snareghost", "ghostsnare", "ghostsnr", "snareshuffle") ||
+    hasPhrase("snare ghost", "ghost snare", "ghost hit", "snare shuffle") ||
+    tokens.some((t) => t.includes("ghost") || t.includes("shuffle"));
 
   const hasSnareLayerModifier =
     hasPhrase(
@@ -340,7 +410,7 @@ export function detectRoleFromText(
 
   const hasHatWord =
     hasToken("hat", "hats", "hihat", "hihats", "hh", "ch", "oh", "shaker", "shakers") ||
-    hasPhrase("hi hat", "closed hat", "open hat") ||
+    hasPhrase("hi hat", "closed hat", "open hat", "hat closed", "hat open") ||
     tokens.some((t) => t.includes("hat") && !HAT_FALSE_POSITIVES.has(t));
 
   const hasHatAddModifier =
@@ -349,12 +419,13 @@ export function detectRoleFromText(
       "hihat add",
       "hi hat add",
       "open hat",
+      "hat open",
       "open hihat",
       "open hi hat",
       "hat 2",
       "hihat 2",
     ) ||
-    hasToken("openhat", "openhihat", "oh", "hatadd", "hihatadd") ||
+    hasToken("openhat", "openhihat", "oh", "hatadd", "hihatadd", "hatopen") ||
     (hasHatWord && hasToken("add", "open", "oh", "2", "alt"));
 
   const hasTomWord =
@@ -364,6 +435,10 @@ export function detectRoleFromText(
         !TOM_FALSE_POSITIVES.has(t) &&
         (t === "tom" || t === "toms" || t.endsWith("tom") || t.endsWith("toms")),
     );
+
+  const hasTomMainModifier =
+    hasPhrase("tom main", "mid tom", "medium tom", "floor tom") ||
+    hasToken("tommain", "midtom");
 
   const hasTomAddModifier =
     hasPhrase("tom add", "tom 2", "high tom", "hi tom", "rack tom") ||
@@ -389,8 +464,6 @@ export function detectRoleFromText(
     "bongos",
     "conga",
     "congas",
-    "rim",
-    "rimshot",
     "woodblock",
     "clave",
     "tamb",
@@ -400,14 +473,17 @@ export function detectRoleFromText(
   if (hasGhostWord) {
     return tryPick("Snare Ghost");
   }
-  if (hasSnareLayerModifier) {
+  if (hasSnareLayerModifier || hasClapOrRimWord) {
     return tryPick("Snare Layer", "Snare");
   }
   if (hasHatAddModifier) {
     return tryPick("Hat Add", "Hat");
   }
+  if (hasTomMainModifier && genreId !== "DNB") {
+    return tryPick("Tom Main", "Tom Low");
+  }
   if (hasTomAddModifier) {
-    return tryPick("Tom Add", "Tom");
+    return tryPick("Tom High", "Tom Low");
   }
 
   if (hasKickWord) {
@@ -426,10 +502,10 @@ export function detectRoleFromText(
     return tryPick("Crash");
   }
   if (hasTomWord) {
-    return tryPick("Tom", "Tom Add");
+    return tryPick("Tom Low", "Tom High");
   }
   if (hasPercWord) {
-    return tryPick("Tom Add", "Tom");
+    return tryPick(genreId === "DNB" ? "Tom High" : "Percussion", "Tom High");
   }
 
   return ROLE_DONT_USE;

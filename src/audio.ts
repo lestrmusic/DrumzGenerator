@@ -1,4 +1,5 @@
-import { DUAL_MONO_TOLERANCE, FADE_OUT_MS, type DecodedAudio } from "./types";
+import * as crypto from "node:crypto";
+import { DECLICK_FADE_OUT_MS, FADE_OUT_MS, type DecodedAudio } from "./types";
 
 export interface ProcessWavOptions {
   targetDurationSec?: number;
@@ -6,10 +7,23 @@ export interface ProcessWavOptions {
   applyFadeOut3ms: boolean;
 }
 
-const IS_LITTLE_ENDIAN = new Uint16Array(new Uint8Array([1, 0]).buffer)[0] === 1;
+export interface EncodedWavResult {
+  wavBuffer: Buffer;
+  contentHash: string;
+}
 
 function sanitizeSample(value: number): number {
   return Number.isFinite(value) ? value : 0;
+}
+
+function createDeterministicRng(seed = 0x12345678): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) / 4294967296;
+  };
 }
 
 export function decodeWavBuffer(buffer: Buffer): DecodedAudio {
@@ -73,19 +87,50 @@ export function decodeWavBuffer(buffer: Buffer): DecodedAudio {
 
   const frames = Math.floor(dataSize / blockAlign);
   const totalSamples = frames * numChannels;
-  const rawSamples = new Float32Array(totalSamples);
+  const samples = new Float32Array(totalSamples);
+  const absOffset = buffer.byteOffset + dataOffset;
+  let peakAmplitude = 0;
 
   if (audioFormat === 3 && bitsPerSample === 32) {
-    for (let i = 0; i < totalSamples; i++) {
-      rawSamples[i] = sanitizeSample(buffer.readFloatLE(dataOffset + i * 4));
+    if (absOffset % 4 === 0) {
+      const view = new Float32Array(buffer.buffer, absOffset, totalSamples);
+      for (let i = 0; i < totalSamples; i++) {
+        const s = sanitizeSample(view[i]!);
+        samples[i] = s;
+        const absVal = Math.abs(s);
+        if (absVal > peakAmplitude) peakAmplitude = absVal;
+      }
+    } else {
+      for (let i = 0; i < totalSamples; i++) {
+        const s = sanitizeSample(buffer.readFloatLE(dataOffset + i * 4));
+        samples[i] = s;
+        const absVal = Math.abs(s);
+        if (absVal > peakAmplitude) peakAmplitude = absVal;
+      }
     }
   } else if (audioFormat === 3 && bitsPerSample === 64) {
     for (let i = 0; i < totalSamples; i++) {
-      rawSamples[i] = sanitizeSample(buffer.readDoubleLE(dataOffset + i * 8));
+      const s = sanitizeSample(buffer.readDoubleLE(dataOffset + i * 8));
+      samples[i] = s;
+      const absVal = Math.abs(s);
+      if (absVal > peakAmplitude) peakAmplitude = absVal;
     }
   } else if (audioFormat === 1 && bitsPerSample === 16) {
-    for (let i = 0; i < totalSamples; i++) {
-      rawSamples[i] = buffer.readInt16LE(dataOffset + i * 2) / 32768;
+    if (absOffset % 2 === 0) {
+      const view = new Int16Array(buffer.buffer, absOffset, totalSamples);
+      for (let i = 0; i < totalSamples; i++) {
+        const s = view[i]! / 32768;
+        samples[i] = s;
+        const absVal = Math.abs(s);
+        if (absVal > peakAmplitude) peakAmplitude = absVal;
+      }
+    } else {
+      for (let i = 0; i < totalSamples; i++) {
+        const s = buffer.readInt16LE(dataOffset + i * 2) / 32768;
+        samples[i] = s;
+        const absVal = Math.abs(s);
+        if (absVal > peakAmplitude) peakAmplitude = absVal;
+      }
     }
   } else if (audioFormat === 1 && bitsPerSample === 24) {
     for (let i = 0; i < totalSamples; i++) {
@@ -95,58 +140,42 @@ export function decodeWavBuffer(buffer: Buffer): DecodedAudio {
       const b2 = buffer[pos + 2]!;
       let val = b0 | (b1 << 8) | (b2 << 16);
       if (val & 0x800000) val |= 0xff000000;
-      rawSamples[i] = val / 8388608;
+      const s = val / 8388608;
+      samples[i] = s;
+      const absVal = Math.abs(s);
+      if (absVal > peakAmplitude) peakAmplitude = absVal;
     }
   } else if (audioFormat === 1 && bitsPerSample === 32) {
-    for (let i = 0; i < totalSamples; i++) {
-      rawSamples[i] = buffer.readInt32LE(dataOffset + i * 4) / 2147483648;
+    if (absOffset % 4 === 0) {
+      const view = new Int32Array(buffer.buffer, absOffset, totalSamples);
+      for (let i = 0; i < totalSamples; i++) {
+        const s = view[i]! / 2147483648;
+        samples[i] = s;
+        const absVal = Math.abs(s);
+        if (absVal > peakAmplitude) peakAmplitude = absVal;
+      }
+    } else {
+      for (let i = 0; i < totalSamples; i++) {
+        const s = buffer.readInt32LE(dataOffset + i * 4) / 2147483648;
+        samples[i] = s;
+        const absVal = Math.abs(s);
+        if (absVal > peakAmplitude) peakAmplitude = absVal;
+      }
     }
   } else if (audioFormat === 1 && bitsPerSample === 8) {
     for (let i = 0; i < totalSamples; i++) {
-      rawSamples[i] = (buffer[dataOffset + i]! - 128) / 128;
+      const s = (buffer[dataOffset + i]! - 128) / 128;
+      samples[i] = s;
+      const absVal = Math.abs(s);
+      if (absVal > peakAmplitude) peakAmplitude = absVal;
     }
   } else {
     throw new Error(`Unsupported WAV format (code ${audioFormat}, ${bitsPerSample}-bit).`);
   }
 
-  let outChannels = numChannels;
-  let samples = rawSamples;
-  let peakAmplitude = 0;
-
-  if (numChannels === 2 && frames > 0) {
-    let isDualMono = true;
-    for (let f = 0; f < frames; f++) {
-      const idx = f * 2;
-      const l = rawSamples[idx]!;
-      const r = rawSamples[idx + 1]!;
-      const absL = Math.abs(l);
-      const absR = Math.abs(r);
-      if (absL > peakAmplitude) peakAmplitude = absL;
-      if (absR > peakAmplitude) peakAmplitude = absR;
-      if (isDualMono && Math.abs(l - r) > DUAL_MONO_TOLERANCE) {
-        isDualMono = false;
-      }
-    }
-
-    if (isDualMono) {
-      outChannels = 1;
-      const mono = new Float32Array(frames);
-      for (let f = 0; f < frames; f++) {
-        const idx = f * 2;
-        mono[f] = (rawSamples[idx]! + rawSamples[idx + 1]!) * 0.5;
-      }
-      samples = mono;
-    }
-  } else {
-    for (let i = 0; i < totalSamples; i++) {
-      const absVal = Math.abs(rawSamples[i]!);
-      if (absVal > peakAmplitude) peakAmplitude = absVal;
-    }
-  }
-
   return {
     sampleRate,
-    numChannels: outChannels,
+    numChannels,
     frames,
     durationSec: sampleRate > 0 ? frames / sampleRate : 0,
     peakAmplitude,
@@ -154,61 +183,38 @@ export function decodeWavBuffer(buffer: Buffer): DecodedAudio {
   };
 }
 
-function encodeFloat32Wav(
-  samples: Float32Array,
+function writePcm24Header(
+  out: Buffer,
   sampleRate: number,
   numChannels: number,
   frames: number,
-): Buffer {
-  const bytesPerSample = 4;
+): void {
+  const bytesPerSample = 3;
   const blockAlign = numChannels * bytesPerSample;
   const byteRate = sampleRate * blockAlign;
   const dataSize = frames * blockAlign;
-  const headerSize = 58;
-  const out = Buffer.allocUnsafe(headerSize + dataSize);
 
   out.write("RIFF", 0, "ascii");
-  out.writeUInt32LE(50 + dataSize, 4);
+  out.writeUInt32LE(36 + dataSize, 4);
   out.write("WAVE", 8, "ascii");
 
   out.write("fmt ", 12, "ascii");
-  out.writeUInt32LE(18, 16);
-  out.writeUInt16LE(3, 20); // WAVE_FORMAT_IEEE_FLOAT
+  out.writeUInt32LE(16, 16);
+  out.writeUInt16LE(1, 20); // WAVE_FORMAT_PCM
   out.writeUInt16LE(numChannels, 22);
   out.writeUInt32LE(sampleRate, 24);
   out.writeUInt32LE(byteRate, 28);
   out.writeUInt16LE(blockAlign, 32);
-  out.writeUInt16LE(32, 34);
-  out.writeUInt16LE(0, 36); // cbSize = 0
+  out.writeUInt16LE(24, 34);
 
-  out.write("fact", 38, "ascii");
-  out.writeUInt32LE(4, 42);
-  out.writeUInt32LE(frames, 46);
-
-  out.write("data", 50, "ascii");
-  out.writeUInt32LE(dataSize, 54);
-
-  if (dataSize > 0) {
-    if (IS_LITTLE_ENDIAN) {
-      out.set(
-        new Uint8Array(samples.buffer, samples.byteOffset, dataSize),
-        headerSize,
-      );
-    } else {
-      const totalSamples = frames * numChannels;
-      for (let i = 0; i < totalSamples; i++) {
-        out.writeFloatLE(samples[i]!, headerSize + i * 4);
-      }
-    }
-  }
-
-  return out;
+  out.write("data", 36, "ascii");
+  out.writeUInt32LE(dataSize, 40);
 }
 
-export function encodeDecodedVariantToWav(
+export function encodeDecodedVariantToWavWithHash(
   audio: DecodedAudio,
   options: ProcessWavOptions,
-): Buffer {
+): EncodedWavResult {
   const { sampleRate, numChannels, samples } = audio;
 
   let outFrames = audio.frames;
@@ -217,40 +223,64 @@ export function encodeDecodedVariantToWav(
     outFrames = Math.min(outFrames, requestedFrames);
   }
 
-  const totalOutSamples = outFrames * numChannels;
-  const gainLinear = Math.abs(options.gainDb) > 1e-6 ? Math.pow(10, options.gainDb / 20) : 1;
+  let gainLinear = Math.abs(options.gainDb) > 1e-6 ? Math.pow(10, options.gainDb / 20) : 1;
+  const effectivePeak = audio.peakAmplitude * gainLinear;
+  if (effectivePeak > 1.0) {
+    gainLinear *= 0.99 / effectivePeak;
+  }
   const needsGain = Math.abs(gainLinear - 1) > 1e-7;
-  const needsFade = options.applyFadeOut3ms && outFrames > 1;
 
-  if (outFrames === audio.frames && !needsGain && !needsFade) {
-    return encodeFloat32Wav(samples, sampleRate, numChannels, outFrames);
-  }
-
-  const outSamples = new Float32Array(totalOutSamples);
-  if (needsGain) {
-    for (let i = 0; i < totalOutSamples; i++) {
-      outSamples[i] = samples[i]! * gainLinear;
+  let fadeMs = 0;
+  if (options.applyFadeOut3ms && outFrames > 1) {
+    fadeMs = FADE_OUT_MS;
+  } else if (outFrames > 1) {
+    const lastFrameStart = (outFrames - 1) * numChannels;
+    let tailPeak = 0;
+    for (let ch = 0; ch < numChannels; ch++) {
+      const absVal = Math.abs((samples[lastFrameStart + ch] ?? 0) * gainLinear);
+      if (absVal > tailPeak) tailPeak = absVal;
     }
-  } else {
-    outSamples.set(samples.subarray(0, totalOutSamples));
-  }
-
-  if (needsFade) {
-    const fadeFrames = Math.min(
-      outFrames,
-      Math.max(1, Math.round((FADE_OUT_MS / 1000) * sampleRate)),
-    );
-    const fadeStart = outFrames - fadeFrames;
-
-    for (let i = 0; i < fadeFrames; i++) {
-      const t = (i + 1) / fadeFrames;
-      const env = 0.5 * (1 + Math.cos(Math.PI * t));
-      const frameOffset = (fadeStart + i) * numChannels;
-      for (let ch = 0; ch < numChannels; ch++) {
-        outSamples[frameOffset + ch] = outSamples[frameOffset + ch]! * env;
-      }
+    if (tailPeak > 1e-3) {
+      fadeMs = DECLICK_FADE_OUT_MS;
     }
   }
 
-  return encodeFloat32Wav(outSamples, sampleRate, numChannels, outFrames);
+  const fadeFrames =
+    fadeMs > 0
+      ? Math.min(outFrames, Math.max(1, Math.round((fadeMs / 1000) * sampleRate)))
+      : 0;
+  const fadeStart = outFrames - fadeFrames;
+  const applyDither = needsGain || fadeFrames > 0;
+  const nextRand = applyDither ? createDeterministicRng() : null;
+
+  const headerSize = 44;
+  const dataSize = outFrames * numChannels * 3;
+  const wavBuffer = Buffer.allocUnsafe(headerSize + dataSize);
+  writePcm24Header(wavBuffer, sampleRate, numChannels, outFrames);
+
+  let sampleIdx = 0;
+  let pos = headerSize;
+  for (let frame = 0; frame < outFrames; frame++) {
+    let frameScale = gainLinear;
+    if (fadeFrames > 0 && frame >= fadeStart) {
+      const t = (frame - fadeStart + 1) / fadeFrames;
+      frameScale *= 0.5 * (1 + Math.cos(Math.PI * t));
+    }
+
+    for (let ch = 0; ch < numChannels; ch++) {
+      const s = samples[sampleIdx++]! * frameScale;
+      const clamped = s < -1 ? -1 : s > 1 ? 1 : s;
+      const scaled = clamped < 0 ? clamped * 8388608 : clamped * 8388607;
+      const dither = nextRand ? nextRand() - nextRand() : 0;
+      let val = Math.round(scaled + dither);
+      if (val < -8388608) val = -8388608;
+      else if (val > 8388607) val = 8388607;
+      wavBuffer[pos++] = val & 0xff;
+      wavBuffer[pos++] = (val >> 8) & 0xff;
+      wavBuffer[pos++] = (val >> 16) & 0xff;
+    }
+  }
+
+  const contentHash = crypto.createHash("sha256").update(wavBuffer).digest("hex");
+  return { wavBuffer, contentHash };
 }
